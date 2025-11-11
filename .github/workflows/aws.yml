@@ -1,0 +1,667 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { Plus, Trash2, Edit3, Pill, Search, FileDown, CheckCircle2, ShoppingCart, User, ClipboardList, AlertTriangle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+
+/**
+ * BTEC IT – Programming Project
+ * Pharmacy App Starter (single-file demo)
+ * ----------------------------------------------------------
+ * What you’ll learn by playing with this file:
+ * 1) State management (useState) & persistence (localStorage)
+ * 2) CRUD operations (Create, Read, Update, Delete)
+ * 3) Basic search, sort, and validation
+ * 4) Component composition and props drilling
+ * 5) Simple UX patterns: modals, tabs, badges, empty states
+ * ----------------------------------------------------------
+ * How to use:
+ * - Click the tabs to explore Inventory, Customers, Prescriptions, and Sales.
+ * - Add items with the + button. Edit with the pencil, delete with the bin.
+ * - Use the search bar to filter. Low stock items are highlighted.
+ * - Export CSV to download your data snapshot.
+ * ----------------------------------------------------------
+ * Next steps (mini-assignments):
+ * A) Replace localStorage with a real database (e.g., Supabase/Firebase).
+ * B) Add authentication (pharmacist vs. assistant roles).
+ * C) Implement expiry date alerts and purchase history.
+ * D) Add barcode input (scan or type code) and invoice PDF generation.
+ */
+
+// ---- Utilities ----
+const uid = () => Math.random().toString(36).slice(2, 10);
+const currency = (n) => new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(Number(n || 0));
+
+function useLocalState(key, initial) {
+  const [state, setState] = useState(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : (typeof initial === "function" ? initial() : initial);
+    } catch {
+      return typeof initial === "function" ? initial() : initial;
+    }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(key, JSON.stringify(state)); } catch {}
+  }, [key, state]);
+  return [state, setState];
+}
+
+// ---- Data models ----
+/** Medicine: { id, name, brand, dosage, price, stock, reorderLevel, code, prescriptionOnly (bool) } */
+/** Customer: { id, fullName, phone, notes } */
+/** Prescription: { id, customerId, items:[{medicineId, qty}], notes, dateISO } */
+
+const seedMeds = () => ([
+  { id: uid(), name: "Paracetamol", brand: "Acme", dosage: "500 mg", price: 1.2, stock: 40, reorderLevel: 10, code: "PCT-500", prescriptionOnly: false },
+  { id: uid(), name: "Amoxicillin", brand: "Acme", dosage: "250 mg", price: 3.5, stock: 12, reorderLevel: 10, code: "AMX-250", prescriptionOnly: true },
+  { id: uid(), name: "Ibuprofen", brand: "HealCo", dosage: "200 mg", price: 1.8, stock: 6, reorderLevel: 8, code: "IBU-200", prescriptionOnly: false },
+]);
+
+const seedCustomers = () => ([
+  { id: uid(), fullName: "John Doe", phone: "+250 788 123 456", notes: "Allergic to penicillin" },
+  { id: uid(), fullName: "Aisha Karekezi", phone: "+250 789 654 321", notes: "Prefers syrup" },
+]);
+
+export default function PharmacyApp() {
+  const [meds, setMeds] = useLocalState("pharmacy.meds", seedMeds);
+  const [customers, setCustomers] = useLocalState("pharmacy.customers", seedCustomers);
+  const [prescriptions, setPrescriptions] = useLocalState("pharmacy.rx", []);
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-6">
+      <header className="max-w-6xl mx-auto mb-6">
+        <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col gap-2">
+          <h1 className="text-3xl font-bold tracking-tight flex items-center gap-3"><Pill className="w-7 h-7"/> Pharmacy App Starter</h1>
+          <p className="text-gray-600">A clean, extendable starter for your BTEC IT programming project. Data is stored locally in your browser.</p>
+        </motion.div>
+      </header>
+
+      <main className="max-w-6xl mx-auto">
+        <Tabs defaultValue="inventory" className="w-full">
+          <TabsList className="grid grid-cols-4">
+            <TabsTrigger value="inventory" className="flex items-center gap-2"><Pill className="w-4 h-4"/>Inventory</TabsTrigger>
+            <TabsTrigger value="customers" className="flex items-center gap-2"><User className="w-4 h-4"/>Customers</TabsTrigger>
+            <TabsTrigger value="prescriptions" className="flex items-center gap-2"><ClipboardList className="w-4 h-4"/>Prescriptions</TabsTrigger>
+            <TabsTrigger value="sales" className="flex items-center gap-2"><ShoppingCart className="w-4 h-4"/>Sales</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="inventory">
+            <InventoryTab meds={meds} setMeds={setMeds} />
+          </TabsContent>
+
+          <TabsContent value="customers">
+            <CustomersTab customers={customers} setCustomers={setCustomers} />
+          </TabsContent>
+
+          <TabsContent value="prescriptions">
+            <PrescriptionsTab meds={meds} customers={customers} prescriptions={prescriptions} setPrescriptions={setPrescriptions} />
+          </TabsContent>
+
+          <TabsContent value="sales">
+            <SalesTab meds={meds} setMeds={setMeds} />
+          </TabsContent>
+        </Tabs>
+      </main>
+
+      <footer className="max-w-6xl mx-auto mt-10 text-sm text-gray-500">
+        <p>Tip: Try lowering stock below reorder level to see alerts. Export CSV for your assignment evidence.</p>
+      </footer>
+    </div>
+  );
+}
+
+// ---------------- Inventory ----------------
+function InventoryTab({ meds, setMeds }) {
+  const [q, setQ] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+
+  const filtered = useMemo(() => meds.filter(m => [m.name, m.brand, m.code, m.dosage].join(" ").toLowerCase().includes(q.toLowerCase())), [meds, q]);
+
+  const lowStock = (m) => m.stock <= m.reorderLevel;
+
+  const onSave = (payload) => {
+    if (editing) {
+      setMeds(meds.map(m => m.id === editing.id ? { ...payload, id: editing.id } : m));
+    } else {
+      setMeds([{ ...payload, id: uid() }, ...meds]);
+    }
+    setDialogOpen(false); setEditing(null);
+  };
+
+  const onDelete = (id) => setMeds(meds.filter(m => m.id !== id));
+
+  const exportCSV = () => {
+    const header = ["name","brand","dosage","price","stock","reorderLevel","code","prescriptionOnly"]; 
+    const rows = filtered.map(m => header.map(h => (m[h] ?? "")));
+    const csv = [header.join(","), ...rows.map(r => r.join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `inventory-${Date.now()}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle>Inventory</CardTitle>
+            <CardDescription>Manage medicines, pricing, and stock levels.</CardDescription>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2"/>
+              <Input className="pl-8 w-60" placeholder="Search name, brand, code" value={q} onChange={(e)=>setQ(e.target.value)} />
+            </div>
+            <Button variant="secondary" onClick={exportCSV} className="gap-2"><FileDown className="w-4 h-4"/>Export CSV</Button>
+            <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+              <DialogTrigger asChild>
+                <Button className="gap-2"><Plus className="w-4 h-4"/>Add</Button>
+              </DialogTrigger>
+              <DialogContent className="sm:max-w-[520px]">
+                <DialogHeader>
+                  <DialogTitle>{editing ? "Edit Medicine" : "New Medicine"}</DialogTitle>
+                  <DialogDescription>Fill all required fields and save.</DialogDescription>
+                </DialogHeader>
+                <MedicineForm defaultValue={editing || {}} onSubmit={onSave} onCancel={()=>{ setDialogOpen(false); setEditing(null); }} />
+              </DialogContent>
+            </Dialog>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100">
+              <tr>
+                <Th>Name</Th>
+                <Th>Brand</Th>
+                <Th>Dosage</Th>
+                <Th>Price</Th>
+                <Th>Stock</Th>
+                <Th>Reorder</Th>
+                <Th>Code</Th>
+                <Th>Rx</Th>
+                <Th>Actions</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 && (
+                <tr><td colSpan={9} className="text-center py-8 text-gray-500">No matches. Try clearing search.</td></tr>
+              )}
+              {filtered.map(m => (
+                <tr key={m.id} className="border-b">
+                  <Td className="font-medium">{m.name} {lowStock(m) && (<Badge variant="destructive" className="ml-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3"/>Low</Badge>)}</Td>
+                  <Td>{m.brand}</Td>
+                  <Td>{m.dosage}</Td>
+                  <Td>{currency(m.price)}</Td>
+                  <Td>{m.stock}</Td>
+                  <Td>{m.reorderLevel}</Td>
+                  <Td className="font-mono">{m.code}</Td>
+                  <Td>{m.prescriptionOnly ? <Badge>Rx</Badge> : <Badge variant="outline">OTC</Badge>}</Td>
+                  <Td>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="outline" className="gap-1" onClick={()=>{ setEditing(m); setDialogOpen(true); }}><Edit3 className="w-4 h-4"/>Edit</Button>
+                      <Button size="sm" variant="destructive" className="gap-1" onClick={()=>onDelete(m.id)}><Trash2 className="w-4 h-4"/>Delete</Button>
+                    </div>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function MedicineForm({ defaultValue = {}, onSubmit, onCancel }) {
+  const [form, setForm] = useState({
+    name: defaultValue.name || "",
+    brand: defaultValue.brand || "",
+    dosage: defaultValue.dosage || "",
+    price: defaultValue.price ?? "",
+    stock: defaultValue.stock ?? 0,
+    reorderLevel: defaultValue.reorderLevel ?? 5,
+    code: defaultValue.code || "",
+    prescriptionOnly: defaultValue.prescriptionOnly ?? false,
+  });
+
+  const valid = form.name && form.brand && form.dosage && Number(form.price) >= 0 && Number(form.stock) >= 0;
+
+  return (
+    <form className="grid grid-cols-2 gap-3" onSubmit={(e)=>{ e.preventDefault(); if(valid) onSubmit(form); }}>
+      <div className="col-span-2">
+        <Label>Name*</Label>
+        <Input value={form.name} onChange={(e)=>setForm({ ...form, name: e.target.value })} required/>
+      </div>
+      <div>
+        <Label>Brand*</Label>
+        <Input value={form.brand} onChange={(e)=>setForm({ ...form, brand: e.target.value })} required/>
+      </div>
+      <div>
+        <Label>Dosage*</Label>
+        <Input placeholder="e.g., 500 mg" value={form.dosage} onChange={(e)=>setForm({ ...form, dosage: e.target.value })} required/>
+      </div>
+      <div>
+        <Label>Unit Price*</Label>
+        <Input type="number" step="0.01" value={form.price} onChange={(e)=>setForm({ ...form, price: Number(e.target.value) })} required/>
+      </div>
+      <div>
+        <Label>Stock Qty*</Label>
+        <Input type="number" value={form.stock} onChange={(e)=>setForm({ ...form, stock: Number(e.target.value) })} required/>
+      </div>
+      <div>
+        <Label>Reorder Level</Label>
+        <Input type="number" value={form.reorderLevel} onChange={(e)=>setForm({ ...form, reorderLevel: Number(e.target.value) })}/>
+      </div>
+      <div>
+        <Label>Code / Barcode</Label>
+        <Input value={form.code} onChange={(e)=>setForm({ ...form, code: e.target.value })}/>
+      </div>
+      <div className="flex items-center gap-2 pt-6">
+        <Checkbox id="rx" checked={form.prescriptionOnly} onCheckedChange={(v)=>setForm({ ...form, prescriptionOnly: Boolean(v) })}/>
+        <Label htmlFor="rx">Prescription Only</Label>
+      </div>
+      <div className="col-span-2 flex justify-end gap-2 mt-2">
+        <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" disabled={!valid} className="gap-2"><CheckCircle2 className="w-4 h-4"/>Save</Button>
+      </div>
+    </form>
+  );
+}
+
+const Th = ({ children }) => <th className="text-left font-semibold px-3 py-2">{children}</th>;
+const Td = ({ children, className = "" }) => <td className={"px-3 py-2 " + className}>{children}</td>;
+
+// ---------------- Customers ----------------
+function CustomersTab({ customers, setCustomers }) {
+  const [q, setQ] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+
+  const filtered = useMemo(() => customers.filter(c => [c.fullName, c.phone, c.notes].join(" ").toLowerCase().includes(q.toLowerCase())), [customers, q]);
+
+  const onSave = (payload) => {
+    if (editing) setCustomers(customers.map(c => c.id === editing.id ? { ...payload, id: editing.id } : c));
+    else setCustomers([{ ...payload, id: uid() }, ...customers]);
+    setDialogOpen(false); setEditing(null);
+  };
+  const onDelete = (id) => setCustomers(customers.filter(c => c.id !== id));
+
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <CardTitle>Customers</CardTitle>
+            <CardDescription>Record basic patient details for prescriptions.</CardDescription>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2"/>
+              <Input className="pl-8 w-60" placeholder="Search name or phone" value={q} onChange={(e)=>setQ(e.target.value)} />
+            </div>
+            <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+              <DialogTrigger asChild>
+                <Button className="gap-2"><Plus className="w-4 h-4"/>Add</Button>
+              </DialogTrigger>
+              <DialogContent className="sm:max-w-[520px]">
+                <DialogHeader>
+                  <DialogTitle>{editing ? "Edit Customer" : "New Customer"}</DialogTitle>
+                  <DialogDescription>Save phone and notes for safe dispensing.</DialogDescription>
+                </DialogHeader>
+                <CustomerForm defaultValue={editing || {}} onSubmit={onSave} onCancel={()=>{ setDialogOpen(false); setEditing(null); }} />
+              </DialogContent>
+            </Dialog>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100">
+              <tr>
+                <Th>Name</Th>
+                <Th>Phone</Th>
+                <Th>Notes</Th>
+                <Th>Actions</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 && (
+                <tr><td colSpan={4} className="text-center py-8 text-gray-500">No customers yet.</td></tr>
+              )}
+              {filtered.map(c => (
+                <tr key={c.id} className="border-b">
+                  <Td className="font-medium">{c.fullName}</Td>
+                  <Td>{c.phone}</Td>
+                  <Td>{c.notes}</Td>
+                  <Td>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="outline" className="gap-1" onClick={()=>{ setEditing(c); setDialogOpen(true); }}><Edit3 className="w-4 h-4"/>Edit</Button>
+                      <Button size="sm" variant="destructive" className="gap-1" onClick={()=>onDelete(c.id)}><Trash2 className="w-4 h-4"/>Delete</Button>
+                    </div>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CustomerForm({ defaultValue = {}, onSubmit, onCancel }) {
+  const [form, setForm] = useState({
+    fullName: defaultValue.fullName || "",
+    phone: defaultValue.phone || "",
+    notes: defaultValue.notes || "",
+  });
+  const valid = form.fullName && form.phone;
+  return (
+    <form className="grid grid-cols-2 gap-3" onSubmit={(e)=>{ e.preventDefault(); if(valid) onSubmit(form); }}>
+      <div className="col-span-2">
+        <Label>Full Name*</Label>
+        <Input value={form.fullName} onChange={(e)=>setForm({ ...form, fullName: e.target.value })} required/>
+      </div>
+      <div className="col-span-2">
+        <Label>Phone*</Label>
+        <Input value={form.phone} onChange={(e)=>setForm({ ...form, phone: e.target.value })} required/>
+      </div>
+      <div className="col-span-2">
+        <Label>Notes</Label>
+        <Input value={form.notes} onChange={(e)=>setForm({ ...form, notes: e.target.value })} placeholder="Allergies, preferences..."/>
+      </div>
+      <div className="col-span-2 flex justify-end gap-2 mt-2">
+        <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" disabled={!valid} className="gap-2"><CheckCircle2 className="w-4 h-4"/>Save</Button>
+      </div>
+    </form>
+  );
+}
+
+// ---------------- Prescriptions ----------------
+function PrescriptionsTab({ meds, customers, prescriptions, setPrescriptions }) {
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [selectedCustomer, setSelectedCustomer] = useState("");
+  const [items, setItems] = useState([]); // { medicineId, qty }
+  const [notes, setNotes] = useState("");
+
+  const total = useMemo(() => items.reduce((sum, it) => {
+    const m = meds.find(x => x.id === it.medicineId);
+    return sum + (m ? m.price * (Number(it.qty)||0) : 0);
+  }, 0), [items, meds]);
+
+  const addItem = () => setItems([...items, { id: uid(), medicineId: meds[0]?.id || "", qty: 1 }]);
+  const removeItem = (id) => setItems(items.filter(i => i.id !== id));
+
+  const saveRx = () => {
+    if (!selectedCustomer || items.length === 0) return;
+    const rx = { id: uid(), customerId: selectedCustomer, items: items.map(({id, ...rest})=>rest), notes, dateISO: new Date().toISOString() };
+    setPrescriptions([rx, ...prescriptions]);
+    setDialogOpen(false); setSelectedCustomer(""); setItems([]); setNotes("");
+  };
+
+  return (
+    <div className="grid md:grid-cols-2 gap-4 mt-4">
+      <Card>
+        <CardHeader>
+          <CardTitle>Create Prescription</CardTitle>
+          <CardDescription>Record a dispensing with price estimate.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div>
+            <Label>Customer</Label>
+            <select className="w-full border rounded-md p-2" value={selectedCustomer} onChange={(e)=>setSelectedCustomer(e.target.value)}>
+              <option value="">Select customer…</option>
+              {customers.map(c => <option key={c.id} value={c.id}>{c.fullName}</option>)}
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Items</Label>
+              <Button size="sm" onClick={addItem} className="gap-2"><Plus className="w-4 h-4"/>Add Item</Button>
+            </div>
+            {items.length === 0 && <p className="text-sm text-gray-500">No items yet. Add medicines to the prescription.</p>}
+            {items.map((it) => (
+              <div key={it.id} className="grid grid-cols-12 gap-2 items-center">
+                <div className="col-span-7">
+                  <select className="w-full border rounded-md p-2" value={it.medicineId} onChange={(e)=>setItems(items.map(x => x.id===it.id ? { ...x, medicineId: e.target.value } : x))}>
+                    {meds.map(m => <option key={m.id} value={m.id}>{m.name} – {m.dosage}</option>)}
+                  </select>
+                </div>
+                <div className="col-span-3">
+                  <Input type="number" min={1} value={it.qty} onChange={(e)=>setItems(items.map(x => x.id===it.id ? { ...x, qty: Number(e.target.value) } : x))} />
+                </div>
+                <div className="col-span-2">
+                  <Button variant="outline" size="icon" onClick={()=>removeItem(it.id)}><Trash2 className="w-4 h-4"/></Button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div>
+            <Label>Notes</Label>
+            <Input value={notes} onChange={(e)=>setNotes(e.target.value)} placeholder="Directions, warnings, etc."/>
+          </div>
+
+          <div className="flex items-center justify-between pt-2">
+            <div className="text-sm text-gray-600">Estimated Total</div>
+            <div className="text-lg font-semibold">{currency(total)}</div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button onClick={saveRx} disabled={!selectedCustomer || items.length===0} className="gap-2"><CheckCircle2 className="w-4 h-4"/>Save Prescription</Button>
+          </div>
+          <p className="text-xs text-gray-500">Educational demo. Not a substitute for professional dispensing systems.</p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Recent Prescriptions</CardTitle>
+          <CardDescription>Quick view of saved records.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-gray-100">
+                <tr>
+                  <Th>Date</Th>
+                  <Th>Customer</Th>
+                  <Th>Items</Th>
+                  <Th>Total</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {prescriptions.length === 0 && (
+                  <tr><td colSpan={4} className="text-center py-8 text-gray-500">No prescriptions yet.</td></tr>
+                )}
+                {prescriptions.map(rx => {
+                  const c = customers.find(x => x.id === rx.customerId);
+                  const t = rx.items.reduce((sum, it)=>{
+                    const m = meds.find(x => x.id === it.medicineId);
+                    return sum + (m ? m.price * it.qty : 0);
+                  }, 0);
+                  return (
+                    <tr key={rx.id} className="border-b">
+                      <Td>{new Date(rx.dateISO).toLocaleString()}</Td>
+                      <Td>{c?.fullName || "—"}</Td>
+                      <Td>{rx.items.length}</Td>
+                      <Td>{currency(t)}</Td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+// ---------------- Sales (simple decrement only) ----------------
+function SalesTab({ meds, setMeds }) {
+  const [query, setQuery] = useState("");
+  const [qty, setQty] = useState(1);
+
+  const options = useMemo(() => meds.filter(m => [m.name, m.code, m.brand].join(" ").toLowerCase().includes(query.toLowerCase())), [meds, query]);
+
+  const sell = (m) => {
+    const n = Number(qty);
+    if (!Number.isFinite(n) || n <= 0) return;
+    if (m.stock < n) { alert("Not enough stock"); return; }
+    setMeds(meds.map(x => x.id === m.id ? { ...x, stock: x.stock - n } : x));
+  };
+
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <CardTitle>Sales (Quick)</CardTitle>
+        <CardDescription>Reduce stock and track quick sales totals.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid md:grid-cols-4 gap-3 items-end">
+          <div className="md:col-span-2">
+            <Label>Search medicine</Label>
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2"/>
+              <Input className="pl-8" placeholder="name / brand / code" value={query} onChange={(e)=>setQuery(e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <Label>Qty</Label>
+            <Input type="number" min={1} value={qty} onChange={(e)=>setQty(Number(e.target.value))} />
+          </div>
+        </div>
+
+        {options.length > 0 ? (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {options.map(m => (
+              <Card key={m.id} className="hover:shadow-md transition-shadow">
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-base">{m.name}</CardTitle>
+                    {m.stock <= m.reorderLevel && (<Badge variant="destructive">Low</Badge>)}
+                  </div>
+                  <CardDescription>{m.brand} • {m.dosage}</CardDescription>
+                </CardHeader>
+                <CardContent className="flex items-center justify-between">
+                  <div className="text-sm">{currency(m.price)} • Stock: {m.stock}</div>
+                  <Button size="sm" className="gap-2" onClick={()=>sell(m)}><ShoppingCart className="w-4 h-4"/>Sell</Button>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-gray-500">No results. Try another search term.</p>
+        )}
+      </CardContent>
+    </Card>
+  # This workflow will build and push a new container image to Amazon ECR,
+# and then will deploy a new task definition to Amazon ECS, when there is a push to the "main" branch.
+#
+# To use this workflow, you will need to complete the following set-up steps:
+#
+# 1. Create an ECR repository to store your images.
+#    For example: `aws ecr create-repository --repository-name my-ecr-repo --region us-east-2`.
+#    Replace the value of the `ECR_REPOSITORY` environment variable in the workflow below with your repository's name.
+#    Replace the value of the `AWS_REGION` environment variable in the workflow below with your repository's region.
+#
+# 2. Create an ECS task definition, an ECS cluster, and an ECS service.
+#    For example, follow the Getting Started guide on the ECS console:
+#      https://us-east-2.console.aws.amazon.com/ecs/home?region=us-east-2#/firstRun
+#    Replace the value of the `ECS_SERVICE` environment variable in the workflow below with the name you set for the Amazon ECS service.
+#    Replace the value of the `ECS_CLUSTER` environment variable in the workflow below with the name you set for the cluster.
+#
+# 3. Store your ECS task definition as a JSON file in your repository.
+#    The format should follow the output of `aws ecs register-task-definition --generate-cli-skeleton`.
+#    Replace the value of the `ECS_TASK_DEFINITION` environment variable in the workflow below with the path to the JSON file.
+#    Replace the value of the `CONTAINER_NAME` environment variable in the workflow below with the name of the container
+#    in the `containerDefinitions` section of the task definition.
+#
+# 4. Store an IAM user access key in GitHub Actions secrets named `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+#    See the documentation for each action used below for the recommended IAM policies for this IAM user,
+#    and best practices on handling the access key credentials.
+
+name: Deploy to Amazon ECS
+
+on:
+  push:
+    branches: [ "main" ]
+
+env:
+  AWS_REGION: MY_AWS_REGION                   # set this to your preferred AWS region, e.g. us-west-1
+  ECR_REPOSITORY: MY_ECR_REPOSITORY           # set this to your Amazon ECR repository name
+  ECS_SERVICE: MY_ECS_SERVICE                 # set this to your Amazon ECS service name
+  ECS_CLUSTER: MY_ECS_CLUSTER                 # set this to your Amazon ECS cluster name
+  ECS_TASK_DEFINITION: MY_ECS_TASK_DEFINITION # set this to the path to your Amazon ECS task definition
+                                               # file, e.g. .aws/task-definition.json
+  CONTAINER_NAME: MY_CONTAINER_NAME           # set this to the name of the container in the
+                                               # containerDefinitions section of your task definition
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v1
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Login to Amazon ECR
+      id: login-ecr
+      uses: aws-actions/amazon-ecr-login@v1
+
+    - name: Build, tag, and push image to Amazon ECR
+      id: build-image
+      env:
+        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        IMAGE_TAG: ${{ github.sha }}
+      run: |
+        # Build a docker container and
+        # push it to ECR so that it can
+        # be deployed to ECS.
+        docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
+        docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+        echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+    - name: Fill in the new image ID in the Amazon ECS task definition
+      id: task-def
+      uses: aws-actions/amazon-ecs-render-task-definition@v1
+      with:
+        task-definition: ${{ env.ECS_TASK_DEFINITION }}
+        container-name: ${{ env.CONTAINER_NAME }}
+        image: ${{ steps.build-image.outputs.image }}
+
+    - name: Deploy Amazon ECS task definition
+      uses: aws-actions/amazon-ecs-deploy-task-definition@v1
+      with:
+        task-definition: ${{ steps.task-def.outputs.task-definition }}
+        service: ${{ env.ECS_SERVICE }}
+        cluster: ${{ env.ECS_CLUSTER }}
+        wait-for-service-stability: true
